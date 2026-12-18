@@ -1,0 +1,218 @@
+-- Made By not.rival
+
+loadstring(game:HttpGet("https://github.com/AZYsGithub/DexPlusPlus/releases/latest/download/out.lua"))()
+
+local HttpService = game:GetService("HttpService")
+
+local function getGameName()
+    local ok, info = pcall(function()
+        return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+    end)
+    if ok and info and info.Name then
+        return info.Name:gsub("[^%w%-_ ]", "")
+    end
+    return tostring(game.PlaceId)
+end
+
+local ROOT = "NotrivalDump(" .. getGameName() .. ")"
+
+if not isfolder then
+    return
+end
+
+if not isfolder(ROOT) then
+    makefolder(ROOT)
+end
+
+local function sanitize(name)
+    return (name:gsub("[^%w%-_%. ]", "_"))
+end
+
+local function join(...)
+    return table.concat({ ... }, "/")
+end
+
+local function ensure(path)
+    if not isfolder(path) then
+        makefolder(path)
+    end
+end
+
+local function writeFile(path, data)
+    if not isfile(path) then
+        writefile(path, data)
+    else
+        appendfile(path, "\n" .. data)
+    end
+end
+
+local function isScriptClass(inst)
+    return inst:IsA("LuaSourceContainer")
+end
+
+local function isFunctionLike(inst)
+    return inst:IsA("LuaSourceContainer")
+        or inst:IsA("ModuleScript")
+        or inst:IsA("Script")
+        or inst:IsA("LocalScript")
+end
+
+local function funcList(inst)
+    local out = {}
+    if inst:IsA("ModuleScript") or inst:IsA("Script") or inst:IsA("LocalScript") then
+        local ok, src = pcall(function()
+            return inst.Source
+        end)
+        if ok and type(src) == "string" then
+            for fn in src:gmatch("function%s+([%w_%.:]+)%s*%(") do
+                table.insert(out, fn)
+            end
+            for fn in src:gmatch("([%w_]+)%s*=%s*function%s*%(") do
+                table.insert(out, fn)
+            end
+            for fn in src:gmatch("local%s+function%s+([%w_]+)%s*%(") do
+                table.insert(out, fn)
+            end
+        end
+    end
+    return out
+end
+
+local function classList(inst)
+    local seen, out = {}, {}
+    for _, d in ipairs(inst:GetDescendants()) do
+        local cn = d.ClassName
+        if not seen[cn] then
+            seen[cn] = true
+            table.insert(out, cn)
+        end
+    end
+    return out
+end
+
+local function remoteList(inst)
+    local out = {}
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("RemoteEvent") or d:IsA("RemoteFunction")
+            or d:IsA("BindableEvent") or d:IsA("BindableFunction")
+            or d:IsA("UnreliableRemoteEvent") then
+            table.insert(out, d.ClassName .. " | " .. d:GetFullName())
+        end
+    end
+    return out
+end
+
+local manifest = {
+    PlaceId = game.PlaceId,
+    JobId = game.JobId,
+    GameName = getGameName(),
+    Generated = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    Files = {},
+    Scripts = {},
+    Folders = {},
+    Remotes = {},
+}
+
+local function walk(inst, relPath)
+    local here = join(ROOT, relPath)
+    ensure(here)
+
+    table.insert(manifest.Folders, relPath)
+
+    if isScriptClass(inst) then
+        local ok, src = pcall(function()
+            return inst.Source
+        end)
+        if ok and type(src) == "string" then
+            local safe = sanitize(inst.Name)
+            local file = join(here, safe .. ".lua")
+            writeFile(file, "-- " .. inst:GetFullName() .. "\n" .. src)
+            table.insert(manifest.Scripts, inst:GetFullName())
+        end
+    end
+
+    for _, child in ipairs(inst:GetChildren()) do
+        if child:IsA("LuaSourceContainer") then
+            local ok, src = pcall(function()
+                return child.Source
+            end)
+            if ok and type(src) == "string" then
+                local safe = sanitize(child.Name)
+                local file = join(here, safe .. ".lua")
+                writeFile(file, "-- " .. child:GetFullName() .. "\n" .. src)
+                table.insert(manifest.Scripts, child:GetFullName())
+            end
+            walk(child, join(relPath, safe))
+        else
+            local safe = sanitize(child.Name)
+            if child:IsA("Folder") or child:IsA("Model") or child:IsA("Configuration")
+                or child:IsA("ReplicatedStorage") or child:IsA("ServerStorage")
+                or child:IsA("Workspace") or child:IsA("StarterGui")
+                or child:IsA("StarterPlayer") or child:IsA("StarterPack")
+                or child:IsA("ReplicatedFirst") or child:IsA("SoundService") then
+                walk(child, join(relPath, safe))
+            else
+                local metaPath = join(here, safe .. ".meta.json")
+                local meta = {
+                    ClassName = child.ClassName,
+                    FullName = child:GetFullName(),
+                    Name = child.Name,
+                }
+                writeFile(metaPath, HttpService:JSONEncode(meta))
+            end
+        end
+    end
+end
+
+for _, service in ipairs(game:GetChildren()) do
+    if service:IsA("Folder") or service:IsA("Model")
+        or service.Name == "Workspace"
+        or service.Name == "ReplicatedStorage"
+        or service.Name == "ServerStorage"
+        or service.Name == "ReplicatedFirst"
+        or service.Name == "StarterGui"
+        or service.Name == "StarterPack"
+        or service.Name == "StarterPlayer"
+        or service.Name == "Lighting"
+        or service.Name == "SoundService"
+        or service.Name == "Chat"
+        or service.Name == "Teams"
+        or service.Name == "Players"
+        or service.Name == "Workspace" then
+        walk(service, sanitize(service.Name))
+    end
+end
+
+local topClasses = {}
+local topFunctions = {}
+local topRemotes = {}
+
+for _, service in ipairs(game:GetChildren()) do
+    if service.Name == "Workspace"
+        or service.Name == "ReplicatedStorage"
+        or service.Name == "ServerStorage"
+        or service.Name == "StarterGui"
+        or service.Name == "StarterPlayer" then
+        table.insert(topClasses, service.Name .. " :: " .. table.concat(classList(service), ", "))
+        for _, d in ipairs(service:GetDescendants()) do
+            if isFunctionLike(d) then
+                local fns = funcList(d)
+                if #fns > 0 then
+                    table.insert(topFunctions, d:GetFullName() .. " :: " .. table.concat(fns, ", "))
+                end
+            end
+        end
+        for _, r in ipairs(remoteList(service)) do
+            table.insert(topRemotes, r)
+        end
+    end
+end
+
+writeFile(join(ROOT, "MANIFEST.json"), HttpService:JSONEncode(manifest))
+writeFile(join(ROOT, "CLASSES.txt"), table.concat(topClasses, "\n"))
+writeFile(join(ROOT, "FUNCTIONS.txt"), table.concat(topFunctions, "\n"))
+writeFile(join(ROOT, "REMOTES.txt"), table.concat(topRemotes, "\n"))
+
+print("[Not.rival-Hub] dump completo -> " .. ROOT)
+
+-- Made By not.rival
